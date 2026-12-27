@@ -269,14 +269,19 @@ func (s *Service) SetConversationModel(ctx context.Context, id int64, ref, effor
 			return err
 		}
 	}
-	r, err := s.db.Execute(ctx, "UPDATE conversations SET model = ?, effort = ? WHERE id = ?", ref, effort, id)
-	if err == nil && r.Changes == 0 {
-		err = fmt.Errorf("conversation %d not found", id)
+	// Both desktop pages submit the selection before every question. Invalidate
+	// only on an actual change, including a switch to or from the default.
+	r, err := s.db.Execute(ctx, `UPDATE conversations SET model = ?, effort = ? WHERE id = ?
+  AND (COALESCE(model,'') != ? OR COALESCE(effort,'') != ?)`, ref, effort, id, ref, effort)
+	if err != nil {
+		return err
 	}
-	if err == nil {
-		s.forgetConversationSession(id)
+	if r.Changes == 0 {
+		_, err = s.conversation(ctx, id)
+		return err
 	}
-	return err
+	s.forgetConversationSession(id)
+	return nil
 }
 
 // GetConversation returns the conversation with its messages.

@@ -207,3 +207,17 @@ func TestTheModelsValuesAreTrimmed(t *testing.T) {
 	assert.Equal(t, "致 <NAME>，「」见信好", shown(out))
 	assert.Equal(t, "致 何志明律师，「」见信好", m.Restore(out))
 }
+
+func TestLearnedValuesChangeRevisionOnce(t *testing.T) {
+	m := modelMasker(t, model{{"Sarah Lee", "private_person", 0.9}})
+	for _, text := range []string{"Sarah Lee", "password: abcd1234efgh5678", "From: Harper Matrix <harper@example.org>"} {
+		before := m.Revision()
+		_, err := m.Text(text)
+		require.NoError(t, err)
+		after := m.Revision()
+		require.Greater(t, after, before)
+		_, err = m.Text(text)
+		require.NoError(t, err)
+		require.Equal(t, after, m.Revision())
+	}
+}

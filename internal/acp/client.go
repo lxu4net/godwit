@@ -45,7 +45,9 @@ type client struct {
 	canClose  bool
 	bridge    *bridge
 	reported  map[string]bool
-	in        *bufio.Scanner
+	packets   chan packet
+	pending   atomic.Bool
+	ended     atomic.Bool
 	out       *json.Encoder
 	seq       int
 	sid       string
@@ -76,21 +78,55 @@ func (c *client) write(v any) error {
 	return c.out.Encode(v)
 }
 
+// read keeps draining stdout between requests. ACP notifications have a
+// session ID but no prompt ID. Text or tool activity after a final response
+// makes the session unusable, so it cannot become the next turn's output.
+func (c *client) read(ctx context.Context, out *os.File) {
+	defer close(c.packets)
+	defer c.ended.Store(true)
+	in := bufio.NewScanner(out)
+	in.Buffer(make([]byte, 4096), 8<<20)
+	for in.Scan() {
+		var x packet
+		if json.Unmarshal(in.Bytes(), &x) != nil {
+			return
+		}
+		if !c.pending.Load() {
+			if x.Method != "session/update" || len(x.ID) > 0 {
+				return
+			}
+			switch x.Params.Update.SessionUpdate {
+			case "agent_message_chunk", "tool_call", "tool_call_update":
+				return
+			}
+			continue // harmless session metadata
+		}
+		if x.Method == "" {
+			c.pending.Store(false)
+		}
+		select {
+		case c.packets <- x:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
 func (c *client) call(method string, args obj, dst any) (err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("ACP %s: %w", method, err)
 		}
 	}()
+	if c.ended.Load() {
+		return failed
+	}
 	c.seq++
+	c.pending.Store(true)
 	if c.write(obj{"jsonrpc": "2.0", "id": c.seq, "method": method, "params": args}) != nil {
 		return failed
 	}
-	for c.in.Scan() {
-		var x packet
-		if json.Unmarshal(c.in.Bytes(), &x) != nil {
-			return failed
-		}
+	for x := range c.packets {
 		if x.Method != "" {
 			if len(x.ID) > 0 {
 				// Never grant permissions, open files, or run terminal commands.
@@ -174,7 +210,7 @@ func (s *Session) Alive() bool {
 		return false
 	default:
 	}
-	return s.c.bridge == nil || !s.c.bridge.ended.Load()
+	return !s.c.ended.Load() && (s.c.bridge == nil || !s.c.bridge.ended.Load())
 }
 
 func (s *Session) Close() {
@@ -240,7 +276,10 @@ func (p Profile) open(ctx context.Context, tools []Tool, discover *Catalog) (*Se
 	cmd.Stdout = w
 	defer w.Close()
 	cleanup = append(cleanup, func() { _ = out.Close() })
-	c := &client{in: bufio.NewScanner(out), out: json.NewEncoder(in)}
+	// Once Wait reaps the direct child exec no longer invokes cmd.Cancel.
+	// Descendants may still hold stdout, so cancellation owns the read end too.
+	context.AfterFunc(life, func() { _ = out.Close() })
+	c := &client{packets: make(chan packet), out: json.NewEncoder(in)}
 	if len(tools) > 0 {
 		c.bridge, err = serve(life, tools)
 		if err != nil {
@@ -248,7 +287,6 @@ func (p Profile) open(ctx context.Context, tools []Tool, discover *Catalog) (*Se
 		}
 		cleanup = append(cleanup, c.bridge.stop)
 	}
-	c.in.Buffer(make([]byte, 4096), 8<<20)
 	cmd.Cancel = func() error {
 		timer := time.AfterFunc(300*time.Millisecond, func() { _ = cmd.Process.Kill(); _ = out.Close() })
 		defer timer.Stop()
@@ -266,9 +304,13 @@ func (p Profile) open(ctx context.Context, tools []Tool, discover *Catalog) (*Se
 	}
 	_ = w.Close()
 	s := &Session{c: c, cancel: cancel, done: make(chan struct{})}
+	go c.read(life, out)
 	go func() { _ = cmd.Wait(); close(s.done) }()
 	cleanup = append(cleanup, func() { <-s.done })
 	if err = c.initialize(p, dir, discover); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	if !stop() {

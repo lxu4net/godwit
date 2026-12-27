@@ -688,7 +688,14 @@ func (s *Service) SetSettings(ctx context.Context, st Settings) (Settings, error
 	if proxyChanged(st, stored, password, prevPassword) {
 		s.redialAllWorkers()
 	}
-	s.maskingChanged(st)
+	// An unrelated settings save must not replace the recognizer or
+	// invalidate every ACP session's masking revision.
+	if st.Masking != stored.Masking || st.RecognitionModel != stored.RecognitionModel ||
+		st.MaskCategories != stored.MaskCategories || st.MaskWordsCase != stored.MaskWordsCase ||
+		st.MaskWordsWhole != stored.MaskWordsWhole || !slices.Equal(st.MaskWords, stored.MaskWords) ||
+		!slices.Equal(st.MaskRules, stored.MaskRules) || !slices.Equal(st.MaskAllow, stored.MaskAllow) {
+		s.maskingChanged(st)
+	}
 	if (st.BackgroundSync == BackgroundSyncAll) != (stored.BackgroundSync == BackgroundSyncAll) {
 		s.applyUIBackgroundSync(st)
 	}

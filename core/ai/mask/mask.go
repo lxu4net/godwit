@@ -67,7 +67,7 @@ func (m *Masker) SetOn(on bool) {
 	}
 }
 
-// Revision changes when the user changes masking policy. Agent sessions
+// Revision tracks policy changes and newly learned sensitive values. Sessions
 // that saw an earlier policy must not be reused.
 func (m *Masker) Revision() uint64 {
 	if m == nil {
@@ -111,6 +111,7 @@ func (m *Masker) placeholder(kind, v string, recognized, learnName bool) (string
 		m.addName(v)
 	case lab && len(v) >= n && !slices.Contains(m.secrets, entry{kind, v}):
 		m.secrets = append(m.secrets, entry{kind, v})
+		m.revision.Add(1)
 	}
 	return p, nil
 }

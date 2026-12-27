@@ -88,10 +88,24 @@ func (r *runner) runACP(ctx context.Context, req Request, in *instance) Result {
 		}
 		turns = acpBlocks(turns, slices.Concat(req.History.msgs, t.added))
 	}
-	body, _ := json.Marshal(turns[start:])
-	masked := string(body)
-	if t.mask != nil {
-		masked, err = t.mask(masked)
+	render := func(blocks []acpBlock) (string, error) {
+		body, err := json.Marshal(blocks)
+		if err != nil || t.mask == nil {
+			return string(body), err
+		}
+		return t.mask(string(body))
+	}
+	masked, err := render(turns[start:])
+	if err != nil {
+		return r.piFailed(ctx, err)
+	}
+	// Masking the new context itself can teach us a name that occurs
+	// in older turns. Recheck before sending anything to a retained agent.
+	if session != nil && policy != r.e.Masker.Revision() {
+		session.Close()
+		session = nil
+		t.mask = maskHook(ctx, r.e.Masker, false)
+		masked, err = render(turns)
 		if err != nil {
 			return r.piFailed(ctx, err)
 		}

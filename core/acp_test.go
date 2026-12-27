@@ -53,7 +53,11 @@ func TestACPAgentHelper(t *testing.T) {
 					os.Exit(11)
 				}
 				catalog, err := session.ListTools(t.Context(), nil)
-				if err != nil || len(catalog.Tools) < len(askTools) {
+				minimum := len(askTools)
+				if os.Getenv("ACP_MAIL_TEST") == "assist" {
+					minimum = 1
+				}
+				if err != nil || len(catalog.Tools) < minimum {
 					os.Exit(12)
 				}
 			}
@@ -110,10 +114,15 @@ func TestACPAgentHelper(t *testing.T) {
 					if !strings.Contains(input.Text(), "End of transcript.") {
 						os.Exit(18)
 					}
+				case "assist":
+					dir, err := os.Getwd()
+					if err != nil || os.WriteFile(os.Getenv("ACP_MARK"), []byte(dir), 0600) != nil {
+						os.Exit(25)
+					}
 				case "no-call":
 					// Even an exact former digest prompt must not trigger a host search.
 				}
-				if os.Getenv("ACP_MAIL_TEST") != "reuse" {
+				if mode := os.Getenv("ACP_MAIL_TEST"); mode != "reuse" && mode != "assist" {
 					_ = session.Close()
 				}
 			}
@@ -167,7 +176,7 @@ func acpWitFixture(t *testing.T, mode string) skillEnv {
 	e := newSkillEnv(t)
 	exe, err := os.Executable()
 	require.NoError(t, err)
-	body := fmt.Sprintf(`{"agents":[{"id":"test","command":%q,"args":["-test.run=^TestACPAgentHelper$"],"env":{"GODWIT_TEST_AGENT":"yes","ACP_MAIL_TEST":%q}}]}`, exe, mode)
+	body := fmt.Sprintf(`{"agents":[{"id":"test","command":%q,"args":["-test.run=^TestACPAgentHelper$"],"env":{"GODWIT_TEST_AGENT":"yes","ACP_MAIL_TEST":%q,"ACP_MARK":%q}}]}`, exe, mode, filepath.Join(e.s.dataDir, "agent-dir"))
 	require.NoError(t, os.WriteFile(filepath.Join(e.s.dataDir, "acp.json"), []byte(body), 0600))
 	st, err := e.s.GetSettings(t.Context())
 	require.NoError(t, err)
@@ -235,6 +244,8 @@ func TestACPWitSessionReuse(t *testing.T) {
 	c := e.askConv(t)
 	for i, word := range []string{"Orchid", "Pinecone"} {
 		id := addMessage(t, e.s, word, "Bob <bob@x>", word+" deadline", "", time.Now().Unix())
+		// Both desktop entry points submit the selection before each prompt.
+		require.NoError(t, e.s.SetConversationModel(t.Context(), c.ID, acpPrefix+"test", ""))
 		evs := e.ask(t, c.ID, []string{"FirstLookup", "FreshLookup"}[i])
 		last := evs[len(evs)-1]
 		require.Equal(t, "done", last.Kind, "%+v", last.Err)
@@ -245,4 +256,41 @@ func TestACPWitSessionReuse(t *testing.T) {
 		require.Equal(t, i+1, e.count(t, "SELECT COUNT(*) FROM audit_log WHERE source='wit' AND tool='search_mail' AND decision='allow'"))
 	}
 	require.NoError(t, e.s.DeleteConversation(t.Context(), c.ID))
+}
+
+func TestACPComposeSession(t *testing.T) {
+	e := acpWitFixture(t, "assist")
+	ctx := t.Context()
+	d := e.draft(t)
+	c, err := e.s.AssistConversation(ctx, d, true)
+	require.NoError(t, err)
+	ask := func() string {
+		t.Helper()
+		require.NoError(t, e.s.SetConversationModel(ctx, c, "", ""))
+		events := e.assist(t, d, "How can I improve this?")
+		last := events[len(events)-1]
+		require.Equal(t, "done", last.Kind, "%+v", last.Err)
+		b, err := os.ReadFile(filepath.Join(e.s.dataDir, "agent-dir"))
+		require.NoError(t, err)
+		require.DirExists(t, string(b))
+		return string(b)
+	}
+	first := ask()
+	require.Equal(t, first, ask())
+	st, err := e.s.GetSettings(ctx)
+	require.NoError(t, err)
+	st.UpdateChecks = !st.UpdateChecks
+	rev := e.s.ai.Masker.Revision()
+	_, err = e.s.SetSettings(ctx, st)
+	require.NoError(t, err)
+	require.Equal(t, rev, e.s.ai.Masker.Revision())
+	require.Equal(t, first, ask())
+	st.MaskWords = append(st.MaskWords, "internal-only")
+	_, err = e.s.SetSettings(ctx, st)
+	require.NoError(t, err)
+	require.Greater(t, e.s.ai.Masker.Revision(), rev)
+	next := ask()
+	require.NotEqual(t, first, next)
+	require.NoError(t, e.s.DeleteDraft(ctx, d))
+	require.Eventually(t, func() bool { _, err := os.Stat(next); return os.IsNotExist(err) }, 3*time.Second, 20*time.Millisecond)
 }

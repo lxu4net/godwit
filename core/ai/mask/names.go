@@ -133,6 +133,7 @@ func (m *Masker) addName(n string) {
 	i, found := slices.BinarySearchFunc(m.names, n, compareNames)
 	if !found {
 		m.names = slices.Insert(m.names, i, n)
+		m.revision.Add(1)
 	}
 }
 
@@ -143,6 +144,7 @@ func (m *Masker) addFound(e entry) {
 	})
 	if !found {
 		m.found = slices.Insert(m.found, i, e)
+		m.revision.Add(1)
 	}
 }
 

@@ -246,3 +246,31 @@ func TestACPSessionLifetime(t *testing.T) {
 	require.Empty(t, e.acp)
 	require.Eventually(t, func() bool { return !old.idle.Alive() }, 3*time.Second, 10*time.Millisecond)
 }
+
+func TestACPLearnedNameBlocksReuse(t *testing.T) {
+	e, m := maskedEngine(t)
+	defer e.Close()
+	require.NoError(t, m.Configure(mask.Config{Actions: map[string]string{mask.Names: mask.Block}}))
+	req := Request{Model: acpFixture(t, "config"), Session: "a", System: "Rules", Tools: []ToolSpec{{Name: "lookup", Run: func(context.Context, json.RawMessage) (any, error) { return "ok", nil }}}}
+	sent, err := NewHistory().Send(100000, Summary{}, true)
+	require.NoError(t, err)
+	req.History = sent.Ask("Who is Harper Matrix?", "")
+	_, res := run(e, req)
+	require.Nil(t, res.Err)
+	h, _, err := req.History.Restore(res)
+	require.NoError(t, err)
+	rev := m.Revision()
+	require.NoError(t, m.LearnNames([]string{"Harper Matrix"}))
+	require.Greater(t, m.Revision(), rev)
+	sent, err = h.Send(100000, Summary{}, true)
+	require.NoError(t, err)
+	req.History = sent.Ask("Continue", "")
+	_, warm := run(e, req)
+	e.ForgetSession(req.Session)
+	_, cold := run(e, req)
+
+	require.NotNil(t, cold.Err)
+	require.Equal(t, CodeBlocked, cold.Err.Code)
+	require.NotNil(t, warm.Err)
+	require.Equal(t, CodeBlocked, warm.Err.Code)
+}

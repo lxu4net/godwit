@@ -36,17 +36,28 @@ func (s *Service) DeleteDraft(ctx context.Context, id int64) error {
 // (runLedger.hold), so none starts until the caller has deleted the draft and
 // releases it.
 func (s *Service) stopDraftRuns(ctx context.Context, draftID int64) (release func(), err error) {
-	return s.ledger.hold(ctx, func() ([]int64, error) {
-		rows, err := s.db.Query(ctx, "SELECT r.id FROM runs r JOIN conversations c ON c.id = r.conversation_id WHERE c.draft_id = ?", draftID)
+	var conversations []int64
+	release, err = s.ledger.hold(ctx, func() ([]int64, error) {
+		conversations = conversations[:0]
+		rows, err := s.db.Query(ctx, "SELECT r.id, c.id FROM runs r JOIN conversations c ON c.id = r.conversation_id WHERE c.draft_id = ? ORDER BY c.id", draftID)
 		if err != nil {
 			return nil, err
 		}
 		ids := make([]int64, 0, len(rows.Values))
 		for _, r := range rows.Values {
 			ids = append(ids, store.Int(r[0]))
+			conversations = append(conversations, store.Int(r[1]))
 		}
 		return ids, nil
 	})
+	// Direct deletion, approved deletion and sending all take this hold.
+	// An idle agent has no active run and SQLite will cascade its conversation.
+	if err == nil {
+		for _, id := range slices.Compact(conversations) {
+			s.forgetConversationSession(id)
+		}
+	}
+	return release, err
 }
 
 // SetDraftAccount moves the draft to accountID: it is sent as the
@@ -446,7 +457,17 @@ func (s *Service) DeleteDraftIfEmpty(ctx context.Context, id, revision int64) (d
 		d.ReplyTo != fresh.ReplyTo || d.Subject != fresh.Subject {
 		return false, nil
 	}
+	// Unlike DeleteDraft this path refuses busy drafts without stopping runs.
+	rows, err := s.db.Query(ctx, "SELECT id FROM conversations WHERE draft_id = ?", id)
+	if err != nil {
+		return false, err
+	}
 	err = s.deleteDraft(ctx, id)
+	if err == nil {
+		for _, row := range rows.Values {
+			s.forgetConversationSession(store.Int(row[0]))
+		}
+	}
 	return err == nil, err
 }
 
