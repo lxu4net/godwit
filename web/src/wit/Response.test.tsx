@@ -52,6 +52,14 @@ describe("answer layout", () => {
     expect(screen.getByText("That is all.")).toBeInTheDocument();
   });
 
+  it("smart quotes around a mail id preserve the card, sources and copied reference", async () => {
+    const text = "取货通知\n<mail id=“1” card/>";
+    render(<Response text={text} onLink={() => {}} t={t} card={(n) => <span>card {n}</span>} />);
+    expect(await screen.findByText("card 1")).toBeInTheDocument();
+    expect(citedNumbers(text)).toEqual(new Set([1]));
+    expect(plainCites(text)).toBe("取货通知\n[1]");
+  });
+
   it("while it streams, a tag not yet whole shows nothing", async () => {
     const { container } = render(
       <Response text={'paid <mail id="1'} streaming onLink={() => {}} t={t} />,

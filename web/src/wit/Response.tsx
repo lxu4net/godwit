@@ -117,7 +117,7 @@ const remarkPlugins = [...Object.values(defaultRemarkPlugins), autolinkEnd, html
 const legacyPlugins = [...remarkPlugins, citeLinks];
 
 /** How an answer cites mail n (core citeTag): <mail id="n"/>, or <mail id="n" card/> for its card. */
-const MAIL_TAG = /<mail\s+id="?(\d+)"?(\s+card)?\s*\/?>(?:\s*<\/mail>)?/g;
+const MAIL_TAG = /<mail\s+id=["“]?(\d+)["”]?(\s+card)?\s*\/?>(?:\s*<\/mail>)?/g;
 
 /**
  * text with its mail tags as the markers the plugins read: a card as a paragraph of [[n]], a
