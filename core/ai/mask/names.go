@@ -19,7 +19,11 @@ const nameKind = "NAME"
 
 // SetNames turns the masking of names on or off. Off, names are neither
 // learned nor masked; their placeholders still restore.
-func (m *Masker) SetNames(on bool) { m.namesOn.Store(on) }
+func (m *Masker) SetNames(on bool) {
+	if m.namesOn.Swap(on) != on {
+		m.revision.Add(1)
+	}
+}
 
 // SetKnownNames replaces the externally supplied known names (such as enabled
 // address-book card names), kept separate from mail-header names so disabling
@@ -35,7 +39,10 @@ func (m *Masker) SetKnownNames(names []string) {
 	slices.SortFunc(cleaned, compareNames)
 	cleaned = slices.Compact(cleaned)
 	m.mu.Lock()
-	m.externalNames = cleaned
+	if !slices.Equal(m.externalNames, cleaned) {
+		m.externalNames = cleaned
+		m.revision.Add(1)
+	}
 	m.mu.Unlock()
 }
 

@@ -188,3 +188,61 @@ func TestACPToolBoundary(t *testing.T) {
 	require.NotNil(t, Blocked(turn.failed))
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 }
+
+func TestACPSessionLifetime(t *testing.T) {
+	e, m := maskedEngine(t)
+	req := Request{
+		Model: acpFixture(t, "config"), Session: "a", System: "Rules",
+		Tools: []ToolSpec{{Name: "lookup", Run: func(context.Context, json.RawMessage) (any, error) { return "ok", nil }}},
+	}
+	h := NewHistory()
+	ask := func() *acpSlot {
+		t.Helper()
+		sent, err := h.Send(100000, Summary{}, true)
+		require.NoError(t, err)
+		req.History = sent.Ask("question", "private context")
+		_, res := run(e, req)
+		require.Nil(t, res.Err)
+		h, _, err = req.History.Restore(res)
+		require.NoError(t, err)
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		v := e.acp[req.Session]
+		require.NotNil(t, v)
+		require.NotNil(t, v.idle)
+		return v
+	}
+	first := ask()
+	second := ask()
+	require.Same(t, first.idle, second.idle)
+	e.expireACP("a", first) // late callback from a stopped timer
+	require.Same(t, second.idle, ask().idle)
+	old := second
+	for _, change := range []func(){
+		func() { req.Session = "b" },
+		func() { h = NewHistory() },
+		func() { req.System = "Different rules" },
+		func() { req.Effort = "high" },
+		func() { req.Tools[0].Description = "different tools" },
+		func() { m.SetOn(false) },
+		func() { require.NoError(t, m.Configure(mask.Config{})) },
+		func() { req.Model.ACP.Name = "changed" },
+		func() { e.expireACP(req.Session, old) },
+		func() { e.ForgetSession(req.Session) },
+		func() { e.Forget(req.Model.ServiceID) },
+	} {
+		change()
+		next := ask()
+		require.NotSame(t, old.idle, next.idle)
+		old = next
+	}
+	for i := range maxIdleACP {
+		req.Session = fmt.Sprint(i)
+		ask()
+	}
+	require.Len(t, e.acp, maxIdleACP)
+	require.Nil(t, e.acp["b"])
+	e.Close()
+	require.Empty(t, e.acp)
+	require.Eventually(t, func() bool { return !old.idle.Alive() }, 3*time.Second, 10*time.Millisecond)
+}

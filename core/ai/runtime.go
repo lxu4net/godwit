@@ -27,6 +27,7 @@ type Engine struct {
 
 	mu     sync.Mutex
 	insts  map[int64]*instance
+	acp    map[string]*acpSlot
 	closed bool
 
 	keysMu sync.Mutex
@@ -136,6 +137,7 @@ func (e *Engine) Forget(serviceID int64) {
 	defer e.mu.Unlock()
 	if in := e.insts[serviceID]; in != nil {
 		in.cancel(errStale)
+		e.dropInstanceACPLocked(in)
 		delete(e.insts, serviceID)
 	}
 }
@@ -148,7 +150,15 @@ func (e *Engine) Close() {
 		in.cancel(context.Canceled)
 		delete(e.insts, id)
 	}
+	slots := e.acp
+	e.acp = nil
 	e.mu.Unlock()
+	for _, v := range slots {
+		if v.idle != nil {
+			v.timer.Stop()
+			v.idle.Close()
+		}
+	}
 	e.client.CloseIdleConnections()
 }
 
@@ -183,6 +193,7 @@ func (e *Engine) instance(ctx context.Context, m ResolvedModel) (*instance, erro
 			return in, nil
 		}
 		in.cancel(errStale)
+		e.dropInstanceACPLocked(in)
 		delete(e.insts, m.ServiceID)
 	}
 	e.inits.Add(1)

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+
+	"github.com/godwit-email/godwit/internal/acp"
 )
 
 // KindACP is an internal transport, never a user-supplied HTTP service kind.
@@ -13,8 +15,37 @@ const KindACP = "acp"
 // ACP prompt blocks lack system and assistant roles. Preserve the roles in
 // the masked transcript, including private context and completed tool calls.
 // A new session gets no permission to act on prior calls.
-func (r *runner) runACP(ctx context.Context, req Request) Result {
-	child, cancel := context.WithCancel(ctx)
+type acpBlock struct {
+	Role string `json:"role"`
+	Text string `json:"text"`
+}
+
+func acpBlocks(turns []acpBlock, msgs []*message) []acpBlock {
+	for _, m := range msgs {
+		if commandOf(m) != nil {
+			continue
+		}
+		for _, p := range m.Content {
+			switch {
+			case p.IsText():
+				role := string(m.Role)
+				if p.Metadata[contextKey] != nil {
+					role = "context"
+				}
+				turns = append(turns, acpBlock{role, p.Text})
+			case p.IsToolRequest():
+				turns = append(turns, acpBlock{"tool_call", string(rawJSON(p.ToolRequest))})
+			case p.IsToolResponse():
+				turns = append(turns, acpBlock{"tool_result", string(rawJSON(p.ToolResponse))})
+			}
+		}
+	}
+	return turns
+}
+
+func (r *runner) runACP(ctx context.Context, req Request, in *instance) Result {
+	child, cancel := context.WithTimeout(ctx, req.Model.ACP.Timeout())
+	policy := r.e.Masker.Revision()
 	defer cancel()
 	t := acpTurn{r: r, cancel: cancel, mask: maskHook(ctx, r.e.Masker, false)}
 	if err := t.resume(req); err != nil {
@@ -24,38 +55,40 @@ func (r *runner) runACP(ctx context.Context, req Request) Result {
 	if err != nil {
 		return r.piFailed(ctx, err)
 	}
-	type turn struct {
-		Role string `json:"role"`
-		Text string `json:"text"`
-	}
-	var turns []turn
+	var turns []acpBlock
 	if req.System != "" {
-		turns = append(turns, turn{"system", req.System})
+		turns = append(turns, acpBlock{"system", req.System})
 	}
-	if req.History == nil {
-		turns = append(turns, turn{"user", req.Prompt})
-	} else {
-		for _, m := range slices.Concat(req.History.msgs, t.added) {
-			if commandOf(m) != nil {
-				continue
-			}
-			for _, p := range m.Content {
-				switch {
-				case p.IsText():
-					role := string(m.Role)
-					if p.Metadata[contextKey] != nil {
-						role = "context"
-					}
-					turns = append(turns, turn{role, p.Text})
-				case p.IsToolRequest():
-					turns = append(turns, turn{"tool_call", string(rawJSON(p.ToolRequest))})
-				case p.IsToolResponse():
-					turns = append(turns, turn{"tool_result", string(rawJSON(p.ToolResponse))})
-				}
-			}
+	var session *acp.Session
+	var slot *acpSlot
+	var completed [32]byte
+	defer func() {
+		if slot != nil && r.e.returnACP(req.Session, slot, session, completed) {
+			return
 		}
+		if session != nil {
+			session.Close()
+		}
+	}()
+	start := 0
+	if req.History == nil {
+		turns = append(turns, acpBlock{"user", req.Prompt})
+	} else if req.Session != "" && req.History.asked() && len(req.Responses) == 0 && len(tools) > 0 {
+		msgs := req.History.msgs
+		turns = acpBlocks(turns, msgs[:len(msgs)-1])
+		slot = &acpSlot{in: in, policy: policy}
+		session = r.e.takeACP(req.Session, slot, acpKey(req, tools, turns))
+		if session != nil {
+			start = len(turns)
+		}
+		turns = acpBlocks(turns, msgs[len(msgs)-1:])
+	} else {
+		if req.Session != "" {
+			r.e.ForgetSession(req.Session)
+		}
+		turns = acpBlocks(turns, slices.Concat(req.History.msgs, t.added))
 	}
-	body, _ := json.Marshal(turns)
+	body, _ := json.Marshal(turns[start:])
 	masked := string(body)
 	if t.mask != nil {
 		masked, err = t.mask(masked)
@@ -84,7 +117,13 @@ func (r *runner) runACP(ctx context.Context, req Request) Result {
 		}
 	}
 	var reply strings.Builder
-	err = req.Model.ACP.GenerateWithTools(child, input, func(text string) error {
+	if session == nil {
+		session, err = req.Model.ACP.Open(child, tools)
+		if err != nil {
+			return r.piFailed(ctx, err)
+		}
+	}
+	err = session.Prompt(child, input, func(text string) error {
 		if len(tools) > 0 && reply.Len() == 0 {
 			text = strings.TrimLeft(text, " \n\t\r")
 			if text == "" {
@@ -117,6 +156,9 @@ func (r *runner) runACP(ctx context.Context, req Request) Result {
 		res.Interrupts = []ToolCall{*t.held}
 	} else {
 		out = append(out, modelText(text))
+		if slot != nil && child.Err() == nil {
+			completed = acpKey(req, tools, acpBlocks(turns, out[len(req.History.msgs):]))
+		}
 	}
 	res.out = out
 	res.Messages = display(out)

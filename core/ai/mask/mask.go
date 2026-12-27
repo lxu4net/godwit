@@ -25,10 +25,11 @@ import (
 // again (Learn) fills it back. Safe for concurrent use; a nil Masker
 // restores nothing.
 type Masker struct {
-	key     []byte
-	off     atomic.Bool
-	namesOn atomic.Bool
-	cfg     atomic.Pointer[compiled]
+	revision atomic.Uint64
+	key      []byte
+	off      atomic.Bool
+	namesOn  atomic.Bool
+	cfg      atomic.Pointer[compiled]
 
 	// Record, if set, is told what each Request found, with the feature
 	// its context is Tagged with. Set it before the first Request.
@@ -60,7 +61,20 @@ func New(key []byte) *Masker {
 func (m *Masker) On() bool { return !m.off.Load() }
 
 // SetOn turns masking on or off.
-func (m *Masker) SetOn(on bool) { m.off.Store(!on) }
+func (m *Masker) SetOn(on bool) {
+	if m.off.Swap(!on) != !on {
+		m.revision.Add(1)
+	}
+}
+
+// Revision changes when the user changes masking policy. Agent sessions
+// that saw an earlier policy must not be reused.
+func (m *Masker) Revision() uint64 {
+	if m == nil {
+		return 0
+	}
+	return m.revision.Load()
+}
 
 var b32 = base32.StdEncoding.WithPadding(base32.NoPadding)
 

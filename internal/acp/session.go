@@ -105,7 +105,7 @@ func (c *client) selectValue(s *session, kind, value string) error {
 	return nil
 }
 
-func (c *client) talk(p Profile, dir, prompt string, discover *Catalog) error {
+func (c *client) initialize(p Profile, dir string, discover *Catalog) error {
 	var hello struct {
 		ProtocolVersion   int
 		AgentCapabilities struct{ SessionCapabilities map[string]json.RawMessage }
@@ -129,11 +129,7 @@ func (c *client) talk(p Profile, dir, prompt string, discover *Catalog) error {
 	}
 	c.sid = s.SessionID
 	c.sessionID.Store(c.sid)
-	if _, ok := hello.AgentCapabilities.SessionCapabilities["close"]; ok {
-		defer func() {
-			_ = c.write(obj{"jsonrpc": "2.0", "id": c.seq + 1, "method": "session/close", "params": obj{"sessionId": c.sid}})
-		}()
-	}
+	_, c.canClose = hello.AgentCapabilities.SessionCapabilities["close"]
 	if discover != nil {
 		m, a := s.lookup("model"), s.lookup("mode")
 		*discover = Catalog{Models: m.values, Modes: a.values, CurrentModel: m.current, CurrentMode: a.current}
@@ -147,17 +143,6 @@ func (c *client) talk(p Profile, dir, prompt string, discover *Catalog) error {
 	}
 	if p.Mode != "" && s.lookup("mode").current != p.Mode {
 		return unsupported
-	}
-	var res struct{ StopReason string }
-	if c.bridge != nil {
-		c.bridge.active.Store(true)
-		defer c.bridge.active.Store(false)
-	}
-	if err := c.call("session/prompt", obj{"sessionId": c.sid, "prompt": []obj{{"type": "text", "text": prompt}}}, &res); err != nil {
-		return err
-	}
-	if res.StopReason != "end_turn" || c.size == 0 {
-		return errors.New("ACP agent did not complete a text reply")
 	}
 	return nil
 }

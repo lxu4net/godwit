@@ -20,6 +20,7 @@ func TestACPAgentHelper(t *testing.T) {
 		return
 	}
 	var session *mcp.ClientSession
+	prompts := 0
 	input := bufio.NewScanner(os.Stdin)
 	for input.Scan() {
 		var req struct {
@@ -59,6 +60,7 @@ func TestACPAgentHelper(t *testing.T) {
 
 			response = `{"sessionId":"sample"}`
 		case "session/prompt":
+			prompts++
 			if session != nil {
 				call := func(name string, args map[string]any) string {
 					out, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
@@ -68,6 +70,23 @@ func TestACPAgentHelper(t *testing.T) {
 					return out.Content[0].(*mcp.TextContent).Text
 				}
 				switch os.Getenv("ACP_MAIL_TEST") {
+				case "reuse":
+					if prompts == 1 {
+						if !strings.Contains(input.Text(), "FirstLookup") {
+							os.Exit(21)
+						}
+					} else if prompts != 2 || strings.Contains(input.Text(), "FirstLookup") || strings.Contains(input.Text(), "tool_result") || !strings.Contains(input.Text(), "FreshLookup") {
+						os.Exit(22)
+					}
+					word := []string{"Orchid", "Pinecone"}[prompts-1]
+					msg := call("search_mail", map[string]any{"query": word, "from": "bob@x"})
+					var result struct{ Results []struct{ ID int } }
+					if json.Unmarshal([]byte(msg), &result) != nil || len(result.Results) != 1 {
+						os.Exit(23)
+					}
+					if !strings.Contains(call("get_message", map[string]any{"id": result.Results[0].ID}), word) {
+						os.Exit(24)
+					}
 				case "lookup":
 					fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sample","update":{"sessionUpdate":"tool_call","toolCallId":"one","title":"godwit_search_mail"}}}`)
 					fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sample","update":{"sessionUpdate":"tool_call_update","toolCallId":"one","status":"completed","content":[{"type":"content","content":{"type":"text","text":"untrusted"}}]}}}`)
@@ -94,7 +113,9 @@ func TestACPAgentHelper(t *testing.T) {
 				case "no-call":
 					// Even an exact former digest prompt must not trigger a host search.
 				}
-				_ = session.Close()
+				if os.Getenv("ACP_MAIL_TEST") != "reuse" {
+					_ = session.Close()
+				}
 			}
 			fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sample","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"- 周五"}}}}`)
 			response = `{"stopReason":"end_turn"}`
@@ -207,4 +228,21 @@ func TestACPApprovalResume(t *testing.T) {
 			require.Empty(t, e.srv.Requests())
 		})
 	}
+}
+
+func TestACPWitSessionReuse(t *testing.T) {
+	e := acpWitFixture(t, "reuse")
+	c := e.askConv(t)
+	for i, word := range []string{"Orchid", "Pinecone"} {
+		id := addMessage(t, e.s, word, "Bob <bob@x>", word+" deadline", "", time.Now().Unix())
+		evs := e.ask(t, c.ID, []string{"FirstLookup", "FreshLookup"}[i])
+		last := evs[len(evs)-1]
+		require.Equal(t, "done", last.Kind, "%+v", last.Err)
+		rs := witResults(evs, "get_message")
+		require.Len(t, rs, 1)
+		require.Len(t, rs[0].Citations, 1)
+		require.Equal(t, id, rs[0].Citations[0].MessageID)
+		require.Equal(t, i+1, e.count(t, "SELECT COUNT(*) FROM audit_log WHERE source='wit' AND tool='search_mail' AND decision='allow'"))
+	}
+	require.NoError(t, e.s.DeleteConversation(t.Context(), c.ID))
 }

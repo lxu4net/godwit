@@ -240,6 +240,16 @@ func (s *Service) activity(ctx context.Context, where string, args ...any) ([]ac
 	return out, nil
 }
 
+func conversationSession(id int64) string { return fmt.Sprintf("godwit-conversation-%d", id) }
+
+func (s *Service) forgetConversationSession(id int64) {
+	s.aiMu.Lock()
+	defer s.aiMu.Unlock()
+	if s.ai != nil {
+		s.ai.ForgetSession(conversationSession(id))
+	}
+}
+
 // SetConversationModel makes the conversation's next runs use ref ("slug/model"
 // or a plugin's; "" goes back to Settings.DefaultModel) and ask for effort
 // ("low", "medium" or "high"; "" asks for none, as non-reasoning models need).
@@ -262,6 +272,9 @@ func (s *Service) SetConversationModel(ctx context.Context, id int64, ref, effor
 	r, err := s.db.Execute(ctx, "UPDATE conversations SET model = ?, effort = ? WHERE id = ?", ref, effort, id)
 	if err == nil && r.Changes == 0 {
 		err = fmt.Errorf("conversation %d not found", id)
+	}
+	if err == nil {
+		s.forgetConversationSession(id)
 	}
 	return err
 }
@@ -617,6 +630,7 @@ func (s *Service) DeleteConversation(ctx context.Context, id int64) error {
 	}
 	if r.Changes > 0 {
 		s.dropGrants(id)
+		s.forgetConversationSession(id)
 		s.reclaimSoon()
 		return nil
 	}
@@ -1055,7 +1069,7 @@ func (s *Service) request(ctx context.Context, job *runJob, model ai.ResolvedMod
 	}
 	job.base = h
 	return ai.Request{Model: model, System: system, History: sent, Tools: s.specs(job, tools), MaxTurns: witMaxTurns, Reasoning: true, Effort: job.conv.Effort,
-		Session: fmt.Sprintf("godwit-conversation-%d", job.conv.ID),
+		Session: conversationSession(job.conv.ID),
 		Args:    s.linkExpander().toolArgs}, nil // link references expanded before a call is validated, gated, prepared or run
 }
 
@@ -1107,6 +1121,9 @@ func (s *Service) launch(ctx context.Context, end func(), conv Conversation, pro
 
 	var out *witStream
 	err = s.ledger.claim(ctx, conv, ref, names, func() error { return s.checkWitDraft(ctx, conv.DraftID) }, func(job *runJob) error {
+		if at > 0 || model.Kind != ai.KindACP {
+			e.ForgetSession(conversationSession(conv.ID))
+		}
 		h, err := s.claimed(ctx, job)
 		if err == nil && at > 0 {
 			var sum ai.Summary

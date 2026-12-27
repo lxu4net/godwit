@@ -51,7 +51,7 @@ func (r *runner) runModel(req Request) Result {
 	r.mu.Unlock()
 
 	if req.Model.Kind == KindACP {
-		return r.runACP(ctx, req)
+		return r.runACP(ctx, req, in)
 	}
 	preq := pi.Request{API: piAPI(req.Model), BaseURL: req.Model.BaseURL, Model: req.Model.Model, APIKey: req.Model.APIKey,
 		System: req.System, Prompt: req.Prompt, Effort: req.Effort, Session: req.Session}

@@ -21,7 +21,7 @@ import (
 type Tool struct {
 	Name, Description string
 	Schema            map[string]any
-	Call              func(context.Context, json.RawMessage) (text string, failed bool)
+	Call              func(context.Context, json.RawMessage) (text string, failed bool) `json:"-"`
 }
 
 const RelayCommand = "acp-session-stdio"
@@ -44,12 +44,14 @@ func Relay(socket string) error {
 
 type bridge struct {
 	config obj
-	active atomic.Bool
+	active atomic.Pointer[bindings]
+	ended  atomic.Bool
+	mu     sync.Mutex
 	names  map[string]bool
 	stop   func()
 }
 
-// Serve only this prompt's tool list, never Godwit's general Local API or
+// Serve only the session's fixed tool list, never Godwit's general Local API or
 // standalone MCP endpoint. An agent starts the stdio relay via session/new.
 func serve(parent context.Context, tools []Tool) (*bridge, error) {
 	exe, err := os.Executable()
@@ -69,22 +71,10 @@ func serve(parent context.Context, tools []Tool) (*bridge, error) {
 	ctx, cancel := context.WithCancel(parent)
 	b := &bridge{config: obj{"name": "godwit", "command": exe, "args": []string{RelayCommand, path}, "env": []any{}}, names: map[string]bool{}}
 	server := mcp.NewServer(&mcp.Implementation{Name: "godwit", Version: "1"}, nil)
-	var mu sync.Mutex
+
 	for _, t := range tools {
 		b.names[t.Name] = true
-		err = registerTool(server, &mcp.Tool{Name: t.Name, Description: t.Description, InputSchema: t.Schema}, func(callCtx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			if !b.active.Load() || ctx.Err() != nil || callCtx.Err() != nil {
-				return nil, errors.New("inactive Wit turn")
-			}
-			args := req.Params.Arguments
-			if len(args) == 0 {
-				args = json.RawMessage("{}")
-			}
-			text, failed := t.Call(callCtx, args)
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}, IsError: failed}, nil
-		})
+		err = registerTool(server, &mcp.Tool{Name: t.Name, Description: t.Description, InputSchema: t.Schema}, b.handler(t.Name))
 		if err != nil {
 			cancel()
 			_ = ln.Close()
@@ -95,6 +85,7 @@ func serve(parent context.Context, tools []Tool) (*bridge, error) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer b.ended.Store(true)
 		c, err := ln.Accept()
 		if err != nil {
 			return
@@ -106,12 +97,12 @@ func serve(parent context.Context, tools []Tool) (*bridge, error) {
 		_ = server.Run(ctx, &mcp.IOTransport{Reader: c, Writer: c, MaxLineLength: 2 << 20})
 	}()
 	b.stop = func() {
-		b.active.Store(false)
+		b.active.Store(nil)
 		cancel()
 		_ = ln.Close()
 		<-done
-		mu.Lock() // drain any handler before returning the completed turn
-		mu.Unlock()
+		b.mu.Lock() // drain any handler before returning the completed turn
+		b.mu.Unlock()
 		_ = os.RemoveAll(dir)
 	}
 	return b, nil
@@ -141,4 +132,50 @@ func registerTool(s *mcp.Server, tool *mcp.Tool, h mcp.ToolHandler) (err error) 
 	}()
 	s.AddTool(tool, h)
 	return nil
+}
+
+// Keep the MCP transport, never a previous request's run, permissions,
+// citation scope or masking hooks. Queued calls cannot cross a turn boundary.
+type bindings struct {
+	ctx   context.Context
+	tools map[string]Tool
+}
+
+func (b *bridge) bind(ctx context.Context, tools []Tool) {
+	x := &bindings{ctx: ctx, tools: make(map[string]Tool, len(tools))}
+	for _, t := range tools {
+		x.tools[t.Name] = t
+	}
+	b.active.Store(x)
+}
+
+func (b *bridge) unbind() {
+	b.active.Store(nil)
+	b.mu.Lock()
+	b.mu.Unlock()
+}
+
+func (b *bridge) handler(name string) mcp.ToolHandler {
+	return func(callCtx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		x := b.active.Load()
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if x == nil || x != b.active.Load() || x.ctx.Err() != nil || callCtx.Err() != nil {
+			return nil, errors.New("inactive Wit turn")
+		}
+		t, ok := x.tools[name]
+		if !ok {
+			return nil, errors.New("tool not available in this turn")
+		}
+		ctx, cancel := context.WithCancel(x.ctx)
+		defer cancel()
+		stop := context.AfterFunc(callCtx, cancel)
+		defer stop()
+		args := req.Params.Arguments
+		if len(args) == 0 {
+			args = json.RawMessage("{}")
+		}
+		text, failed := t.Call(ctx, args)
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}, IsError: failed}, nil
+	}
 }

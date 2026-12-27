@@ -119,6 +119,7 @@ func (m *Masker) Configure(c Config) error {
 	cc, err := compile(c, c.Rules) // a rule stored under a built-in kind still masks, always (find)
 	if err == nil {
 		m.cfg.Store(cc)
+		m.revision.Add(1)
 		m.SetNames(!cc.off[Names])
 	}
 	return err
