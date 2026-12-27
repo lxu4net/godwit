@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/godwit-email/godwit/core/ai/acp"
 )
 
 // ModelRef names a model as "service/model"; the first "/" ends the service name.
@@ -25,6 +27,7 @@ func ParseModelRef(s string) (ModelRef, error) {
 // does not check its version. OnDevice: the model runs on this device (Apple
 // Intelligence), so what it is sent is not masked.
 type ResolvedModel struct {
+	ACP                          *acp.Profile `json:"-"`
 	ServiceID, Version           int64
 	Kind, BaseURL, Model, APIKey string
 	Client                       *http.Client

@@ -288,7 +288,7 @@ func (s *Service) installPlugin(ctx context.Context, srcDir, trust, assetsDigest
 	if err != nil {
 		return PluginInfo{}, err
 	}
-	if builtin(m.Name) != nil {
+	if m.Name == acpProvider || builtin(m.Name) != nil {
 		return PluginInfo{}, fmt.Errorf("%s is the name of a plugin built into Godwit", m.Name)
 	}
 	// A native plugin's grant is for its exact files (ADR 0015); a script plugin's for its permissions.
@@ -605,6 +605,9 @@ type runningPlugin struct {
 // bundle (cached in the version directory), creates the VM and runs the
 // plugin's initialization. stopPlugin stops it. Both are called with pluginsMu held.
 func (s *Service) loadPlugin(ctx context.Context, name string, r pluginRow) error {
+	if name == acpProvider {
+		return fmt.Errorf("%s is reserved for built-in ACP", name)
+	}
 	if err := s.loadPluginSecrets(name, r.secretKeys); err != nil {
 		return err // never run with secrets the redaction does not know
 	}

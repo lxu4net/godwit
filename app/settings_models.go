@@ -1009,6 +1009,9 @@ func deriveUsage(st core.Settings, services []core.ModelService, plugins []core.
 	for _, p := range plugins {
 		for _, mod := range p.Models {
 			label := p.Plugin + " / " + mod.Name
+			if mod.Transport == "acp" {
+				label = mod.Name
+			}
 			if p.Plugin == core.AppleIntelligencePlugin {
 				label = "Apple Intelligence"
 				if mod.Name != "" && mod.Name != "Apple Intelligence" {

@@ -31,10 +31,10 @@ func piAPI(m ResolvedModel) string {
 	return ""
 }
 
-// runPi runs req, checked, on pi. A one-off's Result carries its prompt and
+// runModel runs req, checked, on the resolved transport. A one-off's Result carries its prompt and
 // reply as Messages (an Assist skill reads it). The run ends with its model
 // service's instance: a changed or removed service sends nothing more.
-func (r *runner) runPi(req Request) Result {
+func (r *runner) runModel(req Request) Result {
 	in, err := r.e.instance(r.ctx, req.Model)
 	if errors.Is(err, errStale) {
 		return Result{Err: &Error{Code: CodeStale, Msg: "the model service changed; try again"}}
@@ -50,6 +50,9 @@ func (r *runner) runPi(req Request) Result {
 	r.ctx = ctx
 	r.mu.Unlock()
 
+	if req.Model.Kind == KindACP {
+		return r.runACP(ctx, req)
+	}
 	preq := pi.Request{API: piAPI(req.Model), BaseURL: req.Model.BaseURL, Model: req.Model.Model, APIKey: req.Model.APIKey,
 		System: req.System, Prompt: req.Prompt, Effort: req.Effort, Session: req.Session}
 	if req.Model.Kind == KindAnthropic { // max_tokens is required: anthropicAnswerRoom, raised by the thinking budget or the model's own output limit
