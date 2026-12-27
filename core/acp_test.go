@@ -88,6 +88,9 @@ func TestACPAgentHelper(t *testing.T) {
 						call("create_draft", map[string]any{"to": []string{"carol@example.org"}, "subject": "Test", "html": "<p>Sample</p>"})
 						os.Exit(17)
 					}
+					if !strings.Contains(input.Text(), "End of transcript.") {
+						os.Exit(18)
+					}
 				case "no-call":
 					// Even an exact former digest prompt must not trigger a host search.
 				}

@@ -67,11 +67,24 @@ func (r *runner) runACP(ctx context.Context, req Request) Result {
 	if len(tools) > 0 {
 		prompt = toolPrompt(tools)
 	}
+	// The last user turn pre-dates approval. End the prompt with the host's
+	// current state so the answer does not ask for an already resolved decision.
+	input := prompt + masked
 	if len(req.Responses) > 0 {
-		prompt += "Godwit has finished the approval step. The last tool_result is the actual outcome. The request is no longer pending. A successful draft creation saved a draft only, never sent mail. If rejected, report the rejection and do not retry.\n"
+		input += "\nEnd of transcript. Current state from Godwit, superseding the previous request to wait: the user has now made their decision in the app.\n"
+		for _, res := range req.Responses {
+			if res.Error != "" {
+				input += "The tool returned an error or rejection. Report that result without retrying.\n"
+				continue
+			}
+			input += "The user approved this action and Godwit completed it. No approval is pending. "
+			if res.Name == "create_draft" || res.Name == "reply_to_mail" || res.Name == "forward_mail" || res.Name == "edit_draft" {
+				input += "If the task is complete, reply ONLY with the equivalent of “You approved the draft. It is saved and has not been sent.” in the user's language. Sending is a separate manual action."
+			}
+		}
 	}
 	var reply strings.Builder
-	err = req.Model.ACP.GenerateWithTools(child, prompt+masked, func(text string) error {
+	err = req.Model.ACP.GenerateWithTools(child, input, func(text string) error {
 		if len(tools) > 0 && reply.Len() == 0 {
 			text = strings.TrimLeft(text, " \n\t\r")
 			if text == "" {
