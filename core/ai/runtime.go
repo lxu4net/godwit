@@ -155,6 +155,12 @@ func (e *Engine) Close() {
 func (e *Engine) instance(ctx context.Context, m ResolvedModel) (*instance, error) {
 	cfg := m
 	cfg.Model, cfg.APIKey = "", ""
+	// ACP profile identity is its version, not the address of its file snapshot.
+	cfg.ACP = nil
+	direct := m.Kind == KindACP && m.ACP != nil && m.ServiceID < 0
+	if !direct && piAPI(m) == "" {
+		return nil, fmt.Errorf("ai: unknown service kind %q", m.Kind)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -162,7 +168,7 @@ func (e *Engine) instance(ctx context.Context, m ResolvedModel) (*instance, erro
 	}
 	// Checked under the lock: a service changed after this check is
 	// Forgotten after it too, which ends the run through the instance.
-	if e.Current != nil && m.Client == nil {
+	if e.Current != nil && m.Client == nil && !direct {
 		if v, err := e.Current(ctx, m.ServiceID); err != nil || v != m.Version {
 			return nil, errStale
 		}
@@ -178,9 +184,6 @@ func (e *Engine) instance(ctx context.Context, m ResolvedModel) (*instance, erro
 		}
 		in.cancel(errStale)
 		delete(e.insts, m.ServiceID)
-	}
-	if piAPI(m) == "" {
-		return nil, fmt.Errorf("ai: unknown service kind %q", m.Kind)
 	}
 	e.inits.Add(1)
 	in := &instance{cfg: cfg, cancels: map[*int]context.CancelCauseFunc{}}
@@ -302,7 +305,7 @@ func (r *runner) restored(ev Event) []Event {
 // redact replaces every known key in s.
 func (r *runner) redact(s string) string { return Redact(s, append(r.e.allSecrets(), r.key)) }
 
-// run checks req and runs it on pi. A one-off with tools runs as the first
+// run checks req and dispatches it to the model. A one-off with tools runs as the first
 // question of a new conversation.
 func (r *runner) run(req Request) Result {
 	fail := func(err error) Result {
@@ -329,7 +332,7 @@ func (r *runner) run(req Request) Result {
 		}
 		req.History, req.Prompt = s.Ask(req.Prompt, ""), ""
 	}
-	return r.runPi(req)
+	return r.runModel(req)
 }
 
 // limitNote ends the system prompt of the request a run makes at its MaxTurns.

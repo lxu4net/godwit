@@ -60,6 +60,9 @@ func (s *Service) ListPluginModels(ctx context.Context) ([]PluginModels, error) 
 	}
 	s.pluginsMu.RUnlock()
 	var out []PluginModels
+	if g := s.acpCatalog(); len(g.Models) > 0 || g.Err != "" {
+		out = append(out, g)
+	}
 	for name, rp := range rps {
 		ms, _, err := s.pluginModels(ctx, name, rp)
 		pm := PluginModels{Plugin: name, Models: ms, Files: s.modelStatuses(ctx, name, rp, ms)}
@@ -171,6 +174,9 @@ var protocolKinds = map[string]string{"openai-completions": ai.KindOpenAI, "open
 
 // resolvePluginModel resolves a plugin generation model's ref for the engine.
 func (s *Service) resolvePluginModel(ctx context.Context, ref string) (ai.ResolvedModel, error) {
+	if strings.HasPrefix(ref, acpPrefix) {
+		return s.resolveACP(ref)
+	}
 	if m, ok, err := s.appleIntelligenceModel(ctx, ref); ok {
 		if err != nil {
 			return ai.ResolvedModel{}, err
@@ -544,7 +550,7 @@ func (s *Service) TestPluginModel(ctx context.Context, ref string) (CapStatus, e
 		return status(ErrModelUnavailable)
 	}
 	m, ok, err := s.appleIntelligenceModel(ctx, ref)
-	if !ok {
+	if !ok && !strings.HasPrefix(ref, acpPrefix) {
 		_, _, m, _, err = s.pluginModel(ctx, ref)
 	}
 	if err != nil {
