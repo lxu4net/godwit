@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -118,14 +120,33 @@ func Check(c Config, kept ...Rule) error {
 func (m *Masker) Configure(c Config) error {
 	cc, err := compile(c, c.Rules) // a rule stored under a built-in kind still masks, always (find)
 	if err == nil {
-		m.cfg.Store(cc)
-		m.revision.Add(1)
+		prev := m.cfg.Swap(cc)
+		if !cc.samePolicy(prev) {
+			m.revision.Add(1)
+		}
 		m.SetNames(!cc.off[Names])
 	}
 	return err
 }
 
 // compile is c as find runs it; a rule not in kept may not take a built-in kind.
+// Every settings save rebuilds the matcher (including its memo). Only
+// changes to what it matches or how it handles matches invalidate sessions.
+// A recognizer can be replaced even when its settings switch stays on.
+func (c *compiled) samePolicy(old *compiled) bool {
+	if old == nil || !maps.Equal(c.off, old.off) || !maps.Equal(c.actions, old.actions) || !maps.Equal(c.allow, old.allow) {
+		return false
+	}
+	if c.recognizer != nil && !reflect.ValueOf(c.recognizer).Comparable() {
+		return false
+	}
+	if c.recognizer != old.recognizer {
+		return false
+	}
+	// compile creates own rules solely from kind, expression and word boundary.
+	return slices.EqualFunc(c.own, old.own, func(a, b rule) bool { return a.kind == b.kind && a.word == b.word && a.re.String() == b.re.String() })
+}
+
 func compile(c Config, kept []Rule) (*compiled, error) {
 	if len(c.Rules) > MaxRules {
 		return nil, ErrTooManyRules
