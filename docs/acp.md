@@ -1,4 +1,4 @@
-# Using a local ACP agent for text generation
+# Using an ACP agent with Wit
 
 This experimental transport connects the model engine directly to an Agent Client Protocol v1 process over stdio. It is off until you create a profile and select it as a model. It needs no HTTP listener, plugin installation or API key in Godwit.
 
@@ -6,7 +6,7 @@ This experimental transport connects the model engine directly to an Agent Clien
 
 Treat a profile like an executable. Use only a program and arguments that you trust. Review the provider's terms, retention policy and where it sends prompts before using real mail. A local process may call a cloud model, keep a session log, use built-in tools or make several requests per turn. Godwit cannot identify or approve the agent's downstream hosts. Selecting a profile for an automatic task can send mail without another interaction.
 
-Godwit applies the configured cloud masking policy before launching the agent. It starts in a fresh working directory, advertises no filesystem or terminal capabilities, supplies no MCP servers, rejects permission requests and stops on tool events. These protocol choices do not sandbox a process running as the current user. Configure a text-only mode in the agent itself. Use its CLI to sign in and keep credentials out of the profile.
+Godwit applies the configured cloud masking policy before launching the agent. It starts in a fresh working directory, advertises no filesystem or terminal capabilities, rejects agent permission requests and refuses unrecognized tool notifications. These protocol choices do not sandbox a process running as the current user. Disable other tools and servers in the agent. Allow only the session’s Godwit tools and any required local tool discovery function. A text-only mode cannot search mail. Use its CLI to sign in and keep credentials out of the profile.
 
 ## Configure a profile
 
@@ -34,14 +34,18 @@ Opening the model picker only reads the file. From a generated checkout, run `go
 
 Select **ACP · Example** in model settings. Test it using synthetic content first. The model test sends a short prompt and may incur fees. If editing the file outside the app, reopen settings to refresh the model list.
 
-## Reading mail in Wit
+## Tools in Wit
 
-For a direct request like “总结今天的未读邮件” or “Summarize today's unread emails”, Wit searches synced mail before generation. It applies local calendar boundaries and read status through the usual gated, audited `search_mail` and `get_message` tools. It passes the matching context through the same masking policy as the rest of the transcript. An empty search is answered locally. Reading a message for a summary does not mark it as seen.
+The agent chooses whether and how to search. Each Wit request with tools supplies one stdio MCP server named `godwit` in ACP `session/new`. Its list comes from the current request and includes the built-ins, plugin tools and MCP tools enabled for that conversation. An agent may expose these under names such as `godwit_search_mail`. When asking about invoices from a sender, the model can search, examine only relevant messages and read a supported attachment. Check the tool events and citations in Wit to see what it actually accessed. A search returns up to 20 results. Tool-free tasks and model discovery get no MCP server.
 
-The built-in matching covers simple Chinese and English requests for a date range or unread mail. It does not plan arbitrary queries. For additional filters, use Godwit search and quote the desired messages in Wit. Quoted messages and earlier turns cannot initiate a new lookup. One search returns at most the 20 newest matches. Each mail block is clipped at 5,000 characters. Once the context reaches about 48 KB, further matches use snippets.
+The stdio child relays one private Unix socket connection to this turn. No general Local API credentials or HTTP listener are needed. Godwit restores placeholders, checks parameters, applies the usual Wit gate and records tool events. Tool outputs and replayed history follow the model masking policy. ACP progress notifications and ordinary response text never execute tools.
+
+Approval interrupts the agent. Godwit saves the pending call and shows its own approval UI. After a decision, a new agent process receives the outcome in the conversation transcript. Wit can propose a draft but cannot send it. Agent-side permission requests are always refused. Configure a dedicated mode that can invoke the Godwit MCP tools without an extra agent permission prompt.
 
 ## Limits
 
-Each request uses a fresh session and process. System instructions, history and the question travel as a labeled text transcript with no protocol-level role separation. Only text response chunks for the active session are forwarded. This path does not support agent-directed tool execution, resuming tool calls, binary attachments, judge operations, token accounting or persistent sessions. A tool-capable task may need another model.
+Each request uses a fresh session and process. System instructions, history and the question travel as a labeled text transcript with no protocol-level role separation. The ACP client requires support for session-provided stdio MCP and recognizable tool names in notifications. Agents that ignore these servers will not have mailbox access. The executable must be trusted. A tool announcement is a progress signal and cannot enforce the behavior of an arbitrary local process.
+
+Tool calls are serialized. Wit allows 20 calls per drive, including invalid attempts. Exceeding the limit stops that drive. Raw binary attachments, judge operations, token accounting and persistent agent sessions are unsupported. Use the `read_attachment` tool for text extraction.
 
 The existing model picker identifies the profile as `plugin/godwit-acp/example`. The reserved namespace routes directly to the engine. Installed plugins cannot register ACP commands. See [ADR 0033](adr/0033-antigravity-native-plugin-and-plugin-login.md) for the earlier decision to keep ACP in a plugin. This proposal revisits the transport boundary while leaving provider-specific login and terms outside Godwit.

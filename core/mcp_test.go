@@ -23,6 +23,7 @@ import (
 
 	"github.com/godwit-email/godwit/core/events"
 	"github.com/godwit-email/godwit/core/plugins"
+	"github.com/godwit-email/godwit/internal/acp"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -34,6 +35,12 @@ import (
 const mcpServerEnv = "GODWIT_MCP_TEST_SERVER"
 
 func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == acp.RelayCommand {
+		if acp.Relay(os.Args[2]) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	// coretest.ServeNativeIfChild, which this package's tests cannot import.
 	if os.Getenv("GODWIT_CORETEST_NATIVE") != "" && len(os.Args) > 1 && os.Args[1] == "plugin-host" {
 		os.Exit(plugins.ServeNativeWith(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, plugins.FakeNativeOpener(os.Stderr)))

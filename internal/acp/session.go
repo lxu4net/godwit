@@ -117,7 +117,11 @@ func (c *client) talk(p Profile, dir, prompt string, discover *Catalog) error {
 		return errors.New("ACP v1 required")
 	}
 	var s session
-	if err := c.call("session/new", obj{"cwd": dir, "mcpServers": []any{}}, &s); err != nil {
+	servers := []any{}
+	if c.bridge != nil {
+		servers = append(servers, c.bridge.config)
+	}
+	if err := c.call("session/new", obj{"cwd": dir, "mcpServers": servers}, &s); err != nil {
 		return err
 	}
 	if s.SessionID == "" {
@@ -145,6 +149,10 @@ func (c *client) talk(p Profile, dir, prompt string, discover *Catalog) error {
 		return unsupported
 	}
 	var res struct{ StopReason string }
+	if c.bridge != nil {
+		c.bridge.active.Store(true)
+		defer c.bridge.active.Store(false)
+	}
 	if err := c.call("session/prompt", obj{"sessionId": c.sid, "prompt": []obj{{"type": "text", "text": prompt}}}, &res); err != nil {
 		return err
 	}

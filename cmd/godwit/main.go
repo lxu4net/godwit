@@ -13,11 +13,18 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/godwit-email/godwit/app"
+	"github.com/godwit-email/godwit/internal/acp"
 	"github.com/godwit-email/godwit/internal/perftrace"
 )
 
 // main turns SIGINT and SIGTERM (Ctrl-C on Windows) into cancelling run's ctx.
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == acp.RelayCommand {
+		if acp.Relay(os.Args[2]) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	perftrace.Mark("main")
 	inMain = true
 	if v := mygo.App.Version(); v != "" {

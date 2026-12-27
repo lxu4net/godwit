@@ -275,7 +275,7 @@ func (s *Service) registerAskTools() {
 	read := func(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (any, error)) {
 		s.mustRegister(toolDesc{Spec: ai.ToolSpec{Name: name, Description: desc, Schema: schema, Run: run}})
 	}
-	read("search_mail", "Search mail across content, subject, sender and labels. Returns subject, sender, date and snippet, newest first.",
+	read("search_mail", "Search synced mail, newest first. Use query for keywords or is:unread, is:read, is:starred (empty string for no keywords). Use from for sender. Set since (inclusive) and until (exclusive) as RFC3339 with the user’s local UTC offset for calendar dates. Returns subject, sender, date, snippet and citation id, at most 20. Use get_message for the body.",
 		object(map[string]any{
 			"query":      stringProp,
 			"from":       stringProp,

@@ -147,3 +147,44 @@ func TestACPBlockBeforeStart(t *testing.T) {
 	require.Equal(t, CodeBlocked, res.Err.Code)
 	require.Empty(t, streamed(evs))
 }
+
+func TestACPToolBoundary(t *testing.T) {
+	e, m := maskedEngine(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r := &runner{ctx: ctx, e: e, ch: make(chan Event, eventBuffer+1)}
+	turn := acpTurn{r: r, cancel: cancel, mask: maskHook(ctx, m, false), remaining: 4}
+	count := 0
+	spec := ToolSpec{Name: "example", Description: "sample " + testID, Schema: map[string]any{"type": "object", "required": []string{"id"}, "properties": map[string]any{"id": map[string]any{"type": "integer"}}},
+		Gate: func(_ context.Context, b json.RawMessage) (Decision, error) {
+			if strings.Contains(string(b), "42") {
+				return Deny, nil
+			}
+			return Allow, nil
+		},
+		Run: func(ctx context.Context, _ json.RawMessage) (any, error) {
+			require.NotEmpty(t, CallID(ctx))
+			count++
+			return map[string]string{"mail": "Sample ID " + testID + " Card " + testCard}, nil
+		}}
+	tools, err := turn.build([]ToolSpec{spec})
+	require.NoError(t, err)
+	require.NotContains(t, tools[0].Description, testID)
+	for _, args := range []string{`{"id":"bad"}`, `{"id":42}`} {
+		_, failed := tools[0].Call(ctx, json.RawMessage(args))
+		require.True(t, failed)
+	}
+	require.Zero(t, count)
+	result, failed := tools[0].Call(ctx, json.RawMessage(`{"id":7}`))
+	require.False(t, failed)
+	require.Equal(t, 1, count)
+	require.NotContains(t, result, testID)
+	require.NotContains(t, result, testCard)
+	require.Contains(t, result, "BANK_CARD")
+	require.NoError(t, m.Configure(mask.Config{Actions: map[string]string{mask.IDs: mask.Block}}))
+	result, failed = tools[0].Call(ctx, json.RawMessage(`{"id":8}`))
+	require.True(t, failed)
+	require.NotContains(t, result, testID)
+	require.NotNil(t, Blocked(turn.failed))
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+}

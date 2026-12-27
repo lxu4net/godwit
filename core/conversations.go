@@ -1143,9 +1143,6 @@ func (s *Service) launch(ctx context.Context, end func(), conv Conversation, pro
 			return err
 		}
 		job.question = prompt
-		if conv.Kind == "ask" && model.Kind == ai.KindACP && len(quoted) == 0 && job.host == nil {
-			req.ACPMailSearch = acpMailQuery(prompt, s.userNow(ctx))
-		}
 		req.History = req.History.Ask(prompt, strings.Join(slices.DeleteFunc([]string{note, quote}, func(c string) bool { return c == "" }), "\n\n"))
 		out = s.newStream()
 		go s.drive(job, end, e.Run, req, out)

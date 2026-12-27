@@ -42,6 +42,8 @@ func (p Profile) command(ctx context.Context, dir string) (*exec.Cmd, error) {
 }
 
 type client struct {
+	bridge    *bridge
+	reported  map[string]bool
 	in        *bufio.Scanner
 	out       *json.Encoder
 	seq       int
@@ -58,8 +60,9 @@ type packet struct {
 	Params struct {
 		SessionID string
 		Update    struct {
-			SessionUpdate string
-			Content       struct{ Type, Text string }
+			SessionUpdate     string
+			ToolCallID, Title string
+			Content           json.RawMessage
 		}
 	}
 	Result json.RawMessage
@@ -103,16 +106,30 @@ func (c *client) call(method string, args obj, dst any) (err error) {
 			u := x.Params.Update
 			switch u.SessionUpdate {
 			case "tool_call", "tool_call_update":
-				return denied
+				if method != "session/prompt" || c.bridge == nil || u.ToolCallID == "" {
+					return denied
+				}
+				if u.SessionUpdate == "tool_call" {
+					if !c.bridge.known(u.Title) || len(c.reported) >= 256 {
+						return denied
+					}
+					c.reported[u.ToolCallID] = true
+				} else if !c.reported[u.ToolCallID] {
+					return denied
+				}
 			case "agent_message_chunk":
-				if method != "session/prompt" || u.Content.Type != "text" || u.Content.Text == "" {
+				var block struct{ Type, Text string }
+				if json.Unmarshal(u.Content, &block) != nil {
+					return failed
+				}
+				if method != "session/prompt" || block.Type != "text" || block.Text == "" {
 					continue
 				}
-				c.size += len(u.Content.Text)
+				c.size += len(block.Text)
 				if c.size > 4<<20 {
 					return errors.New("ACP response exceeded 4 MiB")
 				}
-				if err := c.emit(u.Content.Text); err != nil {
+				if err := c.emit(block.Text); err != nil {
 					return err
 				}
 			}
@@ -141,9 +158,9 @@ func (c *client) call(method string, args obj, dst any) (err error) {
 	return failed
 }
 
-// Each run gets its own session and empty working directory. ACP capabilities
-// are empty. The executable itself must be trusted and configured independently.
-func (p Profile) run(ctx context.Context, prompt string, emit func(string) error, discover *Catalog) error {
+// Each run gets its own session and empty working directory. File and terminal
+// capabilities are empty. The executable itself must be trusted and configured independently.
+func (p Profile) run(ctx context.Context, prompt string, emit func(string) error, discover *Catalog, tools []Tool) error {
 	d := time.Duration(p.TimeoutSeconds) * time.Second
 	if d == 0 {
 		d = 3 * time.Minute
@@ -173,6 +190,14 @@ func (p Profile) run(ctx context.Context, prompt string, emit func(string) error
 	}
 	defer out.Close()
 	c := client{in: bufio.NewScanner(out), out: json.NewEncoder(in), emit: emit}
+	if len(tools) > 0 {
+		c.bridge, err = serve(ctx, tools)
+		if err != nil {
+			return err
+		}
+		defer c.bridge.stop()
+		c.reported = make(map[string]bool)
+	}
 	c.in.Buffer(make([]byte, 4096), 8<<20)
 	cmd.Cancel = func() error {
 		// Bound the notification even if the child has stopped reading stdin.
@@ -206,11 +231,18 @@ func (p Profile) Generate(ctx context.Context, prompt string, emit func(string) 
 	if emit == nil {
 		return errors.New("missing ACP output handler")
 	}
-	return p.run(ctx, prompt, emit, nil)
+	return p.run(ctx, prompt, emit, nil, nil)
 }
 
 func (p Profile) Discover(ctx context.Context) (Catalog, error) {
 	var catalog Catalog
-	err := p.run(ctx, "", nil, &catalog)
+	err := p.run(ctx, "", nil, &catalog, nil)
 	return catalog, err
+}
+
+func (p Profile) GenerateWithTools(ctx context.Context, prompt string, emit func(string) error, tools []Tool) error {
+	if emit == nil {
+		return errors.New("missing ACP output handler")
+	}
+	return p.run(ctx, prompt, emit, nil, tools)
 }

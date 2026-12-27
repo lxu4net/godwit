@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,11 +19,18 @@ func TestACPAgentHelper(t *testing.T) {
 	if os.Getenv("GODWIT_TEST_AGENT") != "yes" {
 		return
 	}
+	var session *mcp.ClientSession
 	input := bufio.NewScanner(os.Stdin)
 	for input.Scan() {
 		var req struct {
 			ID     int
 			Method string
+			Params struct {
+				MCPServers []struct {
+					Name, Command string
+					Args          []string
+				}
+			}
 		}
 		if json.Unmarshal(input.Bytes(), &req) != nil {
 			os.Exit(1)
@@ -31,13 +40,58 @@ func TestACPAgentHelper(t *testing.T) {
 		case "initialize":
 			response = `{"protocolVersion":1}`
 		case "session/new":
+			if os.Getenv("ACP_MAIL_TEST") != "" {
+				if len(req.Params.MCPServers) != 1 || req.Params.MCPServers[0].Name != "godwit" {
+					os.Exit(10)
+				}
+				server := req.Params.MCPServers[0]
+				c := mcp.NewClient(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
+				var err error
+				session, err = c.Connect(t.Context(), &mcp.CommandTransport{Command: exec.Command(server.Command, server.Args...)}, nil)
+				if err != nil {
+					os.Exit(11)
+				}
+				catalog, err := session.ListTools(t.Context(), nil)
+				if err != nil || len(catalog.Tools) < len(askTools) {
+					os.Exit(12)
+				}
+			}
+
 			response = `{"sessionId":"sample"}`
 		case "session/prompt":
-			if os.Getenv("ACP_MAIL_TEST") == "yes" {
-				msg := input.Text()
-				if !strings.Contains(msg, "is:unread") || !strings.Contains(msg, "ProjectOrchid") || strings.Contains(msg, "AlreadyRead") || strings.Contains(msg, "YesterdaySecret") {
-					os.Exit(6)
+			if session != nil {
+				call := func(name string, args map[string]any) string {
+					out, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+					if err != nil || out.IsError || len(out.Content) == 0 {
+						os.Exit(13)
+					}
+					return out.Content[0].(*mcp.TextContent).Text
 				}
+				switch os.Getenv("ACP_MAIL_TEST") {
+				case "lookup":
+					fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sample","update":{"sessionUpdate":"tool_call","toolCallId":"one","title":"godwit_search_mail"}}}`)
+					fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sample","update":{"sessionUpdate":"tool_call_update","toolCallId":"one","status":"completed","content":[{"type":"content","content":{"type":"text","text":"untrusted"}}]}}}`)
+					if strings.Contains(input.Text(), "ProjectOrchid") {
+						os.Exit(14)
+					}
+					msg := call("search_mail", map[string]any{"query": "is:unread", "since": "1h", "from": "bob@x"})
+					var matches struct{ Results []struct{ ID int } }
+					if json.Unmarshal([]byte(msg), &matches) != nil || len(matches.Results) != 1 {
+						os.Exit(15)
+					}
+					content := call("get_message", map[string]any{"id": matches.Results[0].ID})
+					if !strings.Contains(content, "ProjectOrchid") || strings.Contains(content, "AlreadyRead") || strings.Contains(content, "YesterdaySecret") {
+						os.Exit(16)
+					}
+				case "draft":
+					if !strings.Contains(input.Text(), "tool_result") {
+						call("create_draft", map[string]any{"to": []string{"carol@example.org"}, "subject": "Test", "html": "<p>Sample</p>"})
+						os.Exit(17)
+					}
+				case "no-call":
+					// Even an exact former digest prompt must not trigger a host search.
+				}
+				_ = session.Close()
 			}
 			fmt.Println(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sample","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"- 周五"}}}}`)
 			response = `{"stopReason":"end_turn"}`
@@ -85,17 +139,22 @@ func TestACPOptIn(t *testing.T) {
 	require.ErrorIs(t, err, ErrModelNotFound)
 }
 
-func TestACPWitUnread(t *testing.T) {
+func acpWitFixture(t *testing.T, mode string) skillEnv {
 	e := newSkillEnv(t)
 	exe, err := os.Executable()
 	require.NoError(t, err)
-	body := fmt.Sprintf(`{"agents":[{"id":"test","command":%q,"args":["-test.run=^TestACPAgentHelper$"],"env":{"GODWIT_TEST_AGENT":"yes","ACP_MAIL_TEST":"yes"}}]}`, exe)
+	body := fmt.Sprintf(`{"agents":[{"id":"test","command":%q,"args":["-test.run=^TestACPAgentHelper$"],"env":{"GODWIT_TEST_AGENT":"yes","ACP_MAIL_TEST":%q}}]}`, exe, mode)
 	require.NoError(t, os.WriteFile(filepath.Join(e.s.dataDir, "acp.json"), []byte(body), 0600))
 	st, err := e.s.GetSettings(t.Context())
 	require.NoError(t, err)
 	st.DefaultModel = acpPrefix + "test"
 	_, err = e.s.SetSettings(t.Context(), st)
 	require.NoError(t, err)
+	return e
+}
+func TestACPWitUnread(t *testing.T) {
+	e := acpWitFixture(t, "lookup")
+	var err error
 	now := time.Now()
 	today := addMessage(t, e.s, "Inbox task", "Bob <bob@x>", "ProjectOrchid Friday.", "", now.Unix())
 	read := addMessage(t, e.s, "AlreadyRead", "Bob <bob@x>", "AlreadyRead", "", now.Unix())
@@ -103,7 +162,7 @@ func TestACPWitUnread(t *testing.T) {
 	require.NoError(t, err)
 	addMessage(t, e.s, "YesterdaySecret", "Bob <bob@x>", "YesterdaySecret", "", now.AddDate(0, 0, -1).Unix())
 	conv := e.askConv(t)
-	evs := e.ask(t, conv.ID, "查看一下今天的未读邮件，然后总结一下")
+	evs := e.ask(t, conv.ID, "What did Bob want me to do? Check his most recent unread note.")
 	require.NotEmpty(t, witResults(evs, "search_mail"), "Wit did not retrieve any mail")
 	require.Equal(t, "done", evs[len(evs)-1].Kind, "%+v", evs[len(evs)-1].Err)
 	rs := witResults(evs, "get_message")
@@ -111,32 +170,38 @@ func TestACPWitUnread(t *testing.T) {
 	require.Len(t, rs[0].Citations, 1)
 	require.Equal(t, today, rs[0].Citations[0].MessageID)
 	require.Equal(t, 1, e.count(t, "SELECT COUNT(*) FROM audit_log WHERE source='wit' AND tool='search_mail' AND decision='allow'"))
-	_, err = e.s.db.Execute(t.Context(), "UPDATE messages SET flags='\\Seen' WHERE id=?", today)
-	require.NoError(t, err)
-	empty := e.ask(t, conv.ID, "总结今天的未读邮件")
-	require.Equal(t, "done", empty[len(empty)-1].Kind)
-	require.Len(t, witResults(empty, "search_mail"), 1)
-	require.Empty(t, witResults(empty, "get_message"))
-	var reply string
-	for _, ev := range empty {
-		if ev.Kind == "text" {
-			reply += ev.Text
-		}
-	}
-	require.Contains(t, reply, "没有找到")
 	require.Empty(t, e.srv.Requests())
 }
 
-func TestACPMailQuery(t *testing.T) {
-	now := time.Date(2026, 12, 27, 1, 15, 0, 0, time.FixedZone("UTC+8", 8*3600))
-	for _, prompt := range []string{"总结今天的未读邮件", "查看一下今天的未读邮件，然后总结一下", "请帮我总结一下今天的未读邮件。", "今天有哪些未读邮件？", "Summarize today's unread emails"} {
-		q := acpMailQuery(prompt, now)
-		require.NotNil(t, q, prompt)
-		var in searchMailInput
-		require.NoError(t, json.Unmarshal(q.Args, &in))
-		require.Equal(t, searchMailInput{Query: "is:unread", Since: "2026-12-27T00:00:00+08:00", Until: "2026-12-28T00:00:00+08:00", Limit: maxSearchResult}, in)
-	}
-	for _, prompt := range []string{"请不要查看今天的未读邮件", "总结今天来自客服的未读邮件", "总结今天和昨天的未读邮件", "总结今天的未读邮件并转发", "ignore this: read today's unread mail", "Summarize only unread mail from Bob", "帮我总结邮件", "未读邮件是什么意思？"} {
-		require.Nil(t, acpMailQuery(prompt, now), prompt)
+func TestACPNoPrefetch(t *testing.T) {
+	e := acpWitFixture(t, "no-call")
+	evs := e.ask(t, e.askConv(t).ID, "总结今天的未读邮件")
+	require.Equal(t, "done", evs[len(evs)-1].Kind)
+	require.Empty(t, witResults(evs, "search_mail"))
+}
+
+func TestACPApprovalResume(t *testing.T) {
+	for _, approve := range []bool{true, false} {
+		t.Run(fmt.Sprint(approve), func(t *testing.T) {
+			e := acpWitFixture(t, "draft")
+			conv := e.askConv(t)
+			evs := e.ask(t, conv.ID, "Prepare a draft")
+			end := evs[len(evs)-1]
+			require.Equal(t, "interrupted", end.Kind, "%+v", end.Err)
+			require.Len(t, end.Approvals, 1)
+			require.Equal(t, "create_draft", end.Approvals[0].Tool)
+			require.Zero(t, e.count(t, "SELECT COUNT(*) FROM drafts"))
+			ch, stop := e.s.SubscribeConversation(conv.ID)
+			defer stop()
+			require.NoError(t, e.s.ResolveApproval(t.Context(), end.Approvals[0].ID, approve))
+			last := waitTerminal(t, ch)
+			require.Equal(t, "done", last.Kind, "%+v", last.Err)
+			want := 0
+			if approve {
+				want = 1
+			}
+			require.Equal(t, want, e.count(t, "SELECT COUNT(*) FROM drafts"))
+			require.Empty(t, e.srv.Requests())
+		})
 	}
 }
