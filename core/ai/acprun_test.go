@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/godwit-email/godwit/core/ai/acp"
 	"github.com/godwit-email/godwit/core/ai/mask"
+	"github.com/godwit-email/godwit/internal/acp"
 	"github.com/stretchr/testify/require"
 )
 

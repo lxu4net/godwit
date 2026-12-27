@@ -122,6 +122,7 @@ func (m *modelsView) list() {
 			})
 		})
 	}
+	rows = append(rows, m.acpRows()...)
 	if i := slices.IndexFunc(m.plugins, func(p core.PluginModels) bool { return p.Plugin == core.AppleIntelligencePlugin }); i >= 0 {
 		p := m.plugins[i]
 		rows = append(rows, func() {
@@ -256,6 +257,9 @@ func (m *modelsView) dialog() {
 				m.close()
 				return
 			}
+			if f.acp != nil {
+				return
+			}
 			f.follow()
 			f.edited()
 		}
@@ -268,6 +272,13 @@ func (m *modelsView) dialog() {
 		f := m.form
 		if f == nil {
 			return header{}
+		}
+		if f.acp != nil {
+			title := i18n.T("settings.models.dialog.add")
+			if f.acp.before != nil {
+				title = i18n.Tf("settings.models.edit", f.acp.before.Name)
+			}
+			return header{title, acpLabel("仅运行可信程序。程序可以联网并保留邮件内容。", "Use a trusted executable. It may send or retain mail."), f.confirmDel}
 		}
 		if f.id == 0 {
 			return header{i18n.T("settings.models.dialog.add"), i18n.T("settings.models.dialog.desc"), false}
@@ -296,6 +307,10 @@ func (m *modelsView) dialog() {
 }
 
 func (m *modelsView) footer(f *modelForm) {
+	if f.acp != nil {
+		m.acpFooter(f)
+		return
+	}
 	// Made anew as what it shows changes, typing in the form included.
 	live.On(func() string {
 		return fmt.Sprint(f.confirmDel, f.id, f.busy, f.name, f.hint(), f.testing(), f.cantTest(), f.blocked())
@@ -369,13 +384,15 @@ func (m *modelsView) formView(f *modelForm) {
 	t, th := theme.Of(), ui.Untrack(c.Theme)
 	if f.id == 0 {
 		access := i18n.T("settings.models.access.api")
-		if m.group == 0 {
+		if f.acp != nil {
+			access = acpLabel("使用本机 ACP 程序，通过标准输入输出连接。", "Connect to a local ACP agent over stdio.")
+		} else if m.group == 0 {
 			access = i18n.T("settings.models.access.sub")
 		}
 		ui.Column().Style(style.Gap(th.Space(3))).Children(func() {
 			formRow(i18n.T("settings.models.access"), func() ui.Element {
 				return ui.Row().Children(func() { // a row, so the tabs hug their labels instead of stretching
-					kit.Tabs(live.SigChoice(&m.group), kit.TabsOpts{}, kit.TabLabels(i18n.T("settings.models.group.sub"), i18n.T("settings.models.group.api"))).OnChange(func() {
+					kit.Tabs(live.SigChoice(&m.group), kit.TabsOpts{}, kit.TabLabels(i18n.T("settings.models.group.sub"), i18n.T("settings.models.group.api"), "ACP")).OnChange(func() {
 						live.Sync()
 						defer live.Bump()
 						if m.form != nil && providerGroup(m.form.provider) != m.group { // another group starts the form over on its first tile
@@ -385,8 +402,15 @@ func (m *modelsView) formView(f *modelForm) {
 					})
 				})
 			}, func() { kit.Text(access, t.Text.Xs).Style(style.TextColor(t.Muted)) })
+			if f.acp != nil {
+				return
+			}
 			formRow(i18n.T("settings.models.provider"), func() ui.Element { return m.tiles(f) }, nil)
 		})
+	}
+	if f.acp != nil {
+		m.acpFields(f)
+		return
 	}
 	ui.Column().Style(style.Gap(th.Space(3))).Children(func() {
 		formRow(i18n.T("settings.models.name"), func() ui.Element {

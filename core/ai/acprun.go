@@ -45,6 +45,23 @@ func (r *runner) runACP(ctx context.Context, req Request) Result {
 			}
 		}
 	}
+	var toolHistory []*message
+	if req.ACPMailSearch != nil {
+		if req.History == nil || !req.History.asked() || len(turns) == 0 {
+			return r.piFailed(ctx, errors.New("missing Wit question"))
+		}
+		var content string
+		var err error
+		toolHistory, content, err = r.acpMail(ctx, req)
+		if err != nil {
+			return r.piFailed(ctx, err)
+		}
+		if content == "" {
+			r.send(Event{Kind: "text", Text: req.ACPMailSearch.Empty})
+			return r.acpAnswer(req, toolHistory, req.ACPMailSearch.Empty)
+		}
+		turns = slices.Insert(turns, len(turns)-1, turn{"context", content})
+	}
 	body, _ := json.Marshal(turns)
 	masked := string(body)
 	if hook := maskHook(ctx, r.e.Masker, false); hook != nil {
@@ -71,7 +88,12 @@ func (r *runner) runACP(ctx context.Context, req Request) Result {
 		}
 		return Result{Messages: []Message{{Role: "user", Text: req.Prompt}, {Role: "model", Text: text}}}
 	}
-	out := append(slices.Clone(req.History.msgs), modelText(text))
+	return r.acpAnswer(req, toolHistory, text)
+}
+
+func (r *runner) acpAnswer(req Request, toolHistory []*message, text string) Result {
+	out := append(slices.Clone(req.History.msgs), toolHistory...)
+	out = append(out, modelText(text))
 	res := Result{out: out, Messages: display(out)}
 	for i, m := range res.Messages {
 		res.Messages[i] = RestoreMessage(r.e.Masker, m)

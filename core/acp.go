@@ -10,8 +10,8 @@ import (
 	"strings"
 
 	"github.com/godwit-email/godwit/core/ai"
-	"github.com/godwit-email/godwit/core/ai/acp"
 	"github.com/godwit-email/godwit/core/plugins"
+	"github.com/godwit-email/godwit/internal/acp"
 )
 
 // Reuse the built-in model picker and reference scheme. There is no

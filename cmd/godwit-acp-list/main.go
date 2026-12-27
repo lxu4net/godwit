@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/godwit-email/godwit/core/ai/acp"
+	"github.com/godwit-email/godwit/internal/acp"
 )
 
 func main() {

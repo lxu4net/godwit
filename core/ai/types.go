@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/godwit-email/godwit/core/ai/acp"
+	"github.com/godwit-email/godwit/internal/acp"
 )
 
 // ModelRef names a model as "service/model"; the first "/" ends the service name.
@@ -149,13 +149,14 @@ type Event struct {
 // one-off on Prompt alone), with its question asked (Sent.Ask) unless the
 // run resumes it: then Responses answer the calls that interrupted it.
 type Request struct {
-	Model     ResolvedModel
-	System    string
-	History   *Sent
-	Prompt    string // a one-off run's question; a History asks its own
-	Tools     []ToolSpec
-	Responses []ToolResult
-	MaxTurns  int
+	ACPMailSearch *ACPMailQuery // host-selected, read-only Wit search for a direct user request
+	Model         ResolvedModel
+	System        string
+	History       *Sent
+	Prompt        string // a one-off run's question; a History asks its own
+	Tools         []ToolSpec
+	Responses     []ToolResult
+	MaxTurns      int
 	// Reasoning streams the model's readable reasoning as reasoning events.
 	Reasoning bool
 	// Args, if set, rewrites each tool call's arguments before they are

@@ -52,6 +52,7 @@ type modelsView struct {
 // modelForm edits one service (id 0: a new one). A result for a form that
 // has been replaced since leaves the new one alone.
 type modelForm struct {
+	acp                      *acpForm
 	id                       int64
 	title, slug              string // as saved
 	savedKind, savedJudge    string // as saved: where a stored key may go
@@ -128,6 +129,7 @@ var providerURL = map[string]string{core.ProviderOpenAI: "https://api.openai.com
 var providerGroups = [][]string{
 	{core.ProviderChatGPT, core.ProviderGrok},
 	{core.ProviderOpenAI, core.ProviderAnthropic, core.ProviderTypeSafe, core.ProviderOther},
+	{acpKind},
 }
 
 // providerGroup is the index of p's group in providerGroups.
@@ -188,6 +190,9 @@ func hostName(u string) string {
 
 // newForm is a new service of provider p as the design's blank() makes it.
 func newForm(p string) *modelForm {
+	if p == acpKind {
+		return acpModelForm(nil)
+	}
 	gen, judge := core.ProviderFormats(p)
 	f := &modelForm{provider: p, baseURL: providerURL[p], nameAuto: true, genOn: len(gen) > 0, judgeOn: len(judge) > 0 && p != core.ProviderOther}
 	if p != core.ProviderOther {
@@ -580,6 +585,9 @@ func (m *modelsView) cancelFlow(id string) {
 
 func (m *modelsView) cancelForm() {
 	if f := m.form; f != nil {
+		if f.acp != nil && f.acp.cancel != nil {
+			f.acp.cancel()
+		}
 		f.signIn.Stop()
 		if f.flowID != "" {
 			m.cancelFlow(f.flowID)
